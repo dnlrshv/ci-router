@@ -47,3 +47,13 @@ name = "d-light"
 variable = "CI_OVERFLOW_LIGHT_RUNNER"
 self_hosted_labels = ["self-hosted", "d"]
 priority = 4
+
+# Self-hosted pool preference (never uses hosted minutes).
+[[lanes]]
+repo = "owner/repo-b"
+name = "b-shards"
+variable = "CI_SHARD_RUNNER"
+self_hosted_labels = ["self-hosted", "macOS", "heavy"]
+fast_labels = ["self-hosted", "macOS", "heavy-fast"]
+mode = "fast_pool"
+fast_min_idle = 2

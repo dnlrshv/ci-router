@@ -13,6 +13,8 @@ Every 10 min `router.py`:
    - `overflow` lanes go hosted when 0 runners are idle and ≥2 jobs wait (or one waited ≥10 min);
      they come back once ≥2 runners are idle.
    - `prefer_hosted` lanes go hosted whenever the budget allows.
+   - `fast_pool` lanes never use hosted minutes: they pick `fast_labels` (a faster self-hosted pool) while it has
+     `fast_min_idle` idle runners and nothing queued, otherwise the general self-hosted pool.
 4. Writes the lane's repo variable: `["ubuntu-latest"]` or the lane's self-hosted labels.
 
 Fail-safe everywhere: unreadable billing, unreadable lane, missing variable ⇒ self-hosted.

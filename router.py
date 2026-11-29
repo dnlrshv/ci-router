@@ -31,6 +31,7 @@ from typing import Any
 API = "https://api.github.com"
 HOSTED = "hosted"
 SELF = "self-hosted"
+FAST = "fast-pool"
 
 
 # --------------------------------------------------------------------------- config
@@ -52,11 +53,15 @@ class Lane:
     variable: str
     self_hosted_labels: tuple[str, ...]
     hosted_labels: tuple[str, ...]
-    mode: str  # "overflow" (only under pressure) | "prefer_hosted" (whenever budget allows)
+    # "overflow" (hosted only under pressure) | "prefer_hosted" (whenever budget allows) |
+    # "fast_pool" (no hosted minutes: pick the fast self-hosted pool while it has idle runners)
+    mode: str
     priority: int
     on_queued_jobs: int  # pressure if at least this many jobs wait for the lane ...
     on_wait_minutes: float  # ... or the oldest waiting job has waited this long
     off_idle_runners: int  # release back to self-hosted once this many lane runners are idle
+    fast_labels: tuple[str, ...] = ()  # fast_pool only: the preferred self-hosted pool
+    fast_min_idle: int = 2  # fast_pool only: idle fast runners needed to route there
 
 
 @dataclasses.dataclass(frozen=True)
@@ -100,10 +105,17 @@ def load_config(path: str | None) -> Config:
                 on_queued_jobs=int(merged.get("on_queued_jobs", 2)),
                 on_wait_minutes=float(merged.get("on_wait_minutes", 10)),
                 off_idle_runners=int(merged.get("off_idle_runners", 2)),
+                fast_labels=tuple(merged.get("fast_labels", ())),
+                fast_min_idle=int(merged.get("fast_min_idle", 2)),
             )
         )
-        if lanes[-1].mode not in ("overflow", "prefer_hosted"):
-            raise ValueError(f"lane {lanes[-1].name}: unknown mode {lanes[-1].mode}")
+        lane = lanes[-1]
+        if lane.mode not in ("overflow", "prefer_hosted", "fast_pool"):
+            raise ValueError(f"lane {lane.name}: unknown mode {lane.mode}")
+        if lane.mode == "fast_pool" and (
+            not lane.fast_labels or lane.fast_labels[0] != "self-hosted"
+        ):
+            raise ValueError(f"lane {lane.name}: fast_pool needs self-hosted fast_labels")
     return Config(owner=raw["owner"], budget=budget, lanes=tuple(lanes))
 
 
@@ -178,10 +190,13 @@ def _matches(job_labels: list[str], lane_labels: tuple[str, ...]) -> bool:
     return {x.lower() for x in job_labels} == {x.lower() for x in lane_labels}
 
 
-def read_pressure(gh: GitHub, lane: Lane, now: dt.datetime) -> Pressure:
+def read_pressure(
+    gh: GitHub, lane: Lane, now: dt.datetime, labels: tuple[str, ...] | None = None
+) -> Pressure:
+    labels = labels or lane.self_hosted_labels
     owner_repo = f"/repos/{lane.repo}"
     runners = gh.get(f"{owner_repo}/actions/runners", per_page=100).get("runners", [])
-    want = {x.lower() for x in lane.self_hosted_labels}
+    want = {x.lower() for x in labels}
     lane_runners = [
         r for r in runners if want <= {lab["name"].lower() for lab in r.get("labels", [])}
     ]
@@ -201,9 +216,7 @@ def read_pressure(gh: GitHub, lane: Lane, now: dt.datetime) -> Pressure:
             seen.add(run["id"])
             jobs = gh.get(f"{owner_repo}/actions/runs/{run['id']}/jobs", per_page=100)
             for job in jobs.get("jobs", []):
-                if job.get("status") != "queued" or not _matches(
-                    job.get("labels", []), lane.self_hosted_labels
-                ):
+                if job.get("status") != "queued" or not _matches(job.get("labels", []), labels):
                     continue
                 queued += 1
                 created = dt.datetime.fromisoformat(job["created_at"].replace("Z", "+00:00"))
@@ -281,6 +294,15 @@ def decide(
     )
 
 
+def decide_fast_pool(lane: Lane, fast: Pressure | None) -> tuple[str, str]:
+    """fast_pool lanes never use hosted minutes: FAST (fast pool) or SELF (general pool)."""
+    if fast is None:
+        return SELF, "fast pool unreadable (fail-safe: general pool)"
+    if fast.queued_jobs == 0 and fast.idle_runners >= lane.fast_min_idle:
+        return FAST, f"fast pool free: {fast.idle_runners} idle, 0 queued"
+    return SELF, f"fast pool busy: {fast.idle_runners} idle, {fast.queued_jobs} queued"
+
+
 def labels_json(labels: tuple[str, ...]) -> str:
     return json.dumps(list(labels), separators=(",", ":"))
 
@@ -308,19 +330,25 @@ def run(config: Config, gh: GitHub, apply: bool, now: dt.datetime, quiet: bool) 
         label = lane.name if not quiet else f"lane{i + 1}"
         hosted_value = labels_json(lane.hosted_labels)
         self_value = labels_json(lane.self_hosted_labels)
+        fast_value = labels_json(lane.fast_labels)
         try:
             current = read_variable(gh, lane.repo, lane.variable)
-            pressure = None
-            if lane.mode == "overflow":
-                pressure = read_pressure(gh, lane, now)
-            choice, reason = decide(
-                lane, usage, pressure, current == hosted_value, config.budget, now
-            )
+            if lane.mode == "fast_pool":
+                choice, reason = decide_fast_pool(
+                    lane, read_pressure(gh, lane, now, lane.fast_labels)
+                )
+            else:
+                pressure = None
+                if lane.mode == "overflow":
+                    pressure = read_pressure(gh, lane, now)
+                choice, reason = decide(
+                    lane, usage, pressure, current == hosted_value, config.budget, now
+                )
         except Exception as exc:  # noqa: BLE001
             errors += 1
             print(f"::warning::{label}: read failed ({type(exc).__name__}); forcing self-hosted")
             current, choice, reason = None, SELF, "lane read failed (fail-safe)"
-        target = hosted_value if choice == HOSTED else self_value
+        target = {HOSTED: hosted_value, FAST: fast_value}.get(choice, self_value)
         changed = current != target
         verb = ("SET" if apply else "WOULD SET") if changed else "keep"
         print(f"{label}: {choice:<11} {verb:<9} | {reason}")
