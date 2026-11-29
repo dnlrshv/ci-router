@@ -1,0 +1,31 @@
+# ci-router
+
+Routes CI jobs across my private repos to GitHub-hosted runners **only** when (a) the self-hosted
+fleet for that lane is jammed and (b) the shared included-minutes pool is under a monthly pace line.
+Otherwise everything stays on self-hosted.
+
+## How it works
+Every 10 min `router.py`:
+1. Reads this month's Actions usage (`/users/{owner}/settings/billing/usage`), counting private repos only
+   (public-repo minutes are free), macOS weighted 10x.
+2. Allowance for a lane = `min(hard_stop, cap * month_fraction + burst) * (1 - 0.1 * (priority - 1))`.
+3. Per lane: idle online runners, queued jobs whose labels equal the lane's labels, oldest wait.
+   - `overflow` lanes go hosted when 0 runners are idle and ≥2 jobs wait (or one waited ≥10 min);
+     they come back once ≥2 runners are idle.
+   - `prefer_hosted` lanes go hosted whenever the budget allows.
+4. Writes the lane's repo variable: `["ubuntu-latest"]` or the lane's self-hosted labels.
+
+Fail-safe everywhere: unreadable billing, unreadable lane, missing variable ⇒ self-hosted.
+The account's $0 Actions budget remains the hard backstop; the router stops well before it.
+
+Workflows consume it as (manual override first, router second, self-hosted default last):
+
+```yaml
+runs-on: ${{ fromJSON(vars.CI_LIGHT_RUNNER || vars.CI_OVERFLOW_LIGHT_RUNNER || '["self-hosted","macOS","tb-light"]') }}
+```
+
+## Setup
+- Secret `ROUTER_TOKEN`: fine-grained PAT, resource owner = me, repositories = the routed repos,
+  permissions: Administration (read), Actions (read), Variables (read & write); account permission Plan (read).
+- Variable `ROUTER_APPLY=true` to leave dry-run mode.
+- Secret `ROUTER_CONFIG`: the real TOML config (see `config.example.toml`); kept secret so private repo names stay out of this public repo. Local dry run: `GH_TOKEN=$(gh auth token) python3 router.py --config config.toml`.

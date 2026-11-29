@@ -1,0 +1,70 @@
+name: route
+
+# Public repo => GitHub-hosted minutes here are free and do not touch the private pool.
+# Runs on GitHub-hosted on purpose: it must keep working when the self-hosted fleets are jammed.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Write variables (overrides ROUTER_APPLY for this run)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: route
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q pytest && python -m pytest -q test_router.py
+
+  route:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Route
+        env:
+          # Fine-grained PAT: Plan (read) + on each routed repo Administration (read),
+          # Actions (read), Variables (read/write). Missing => router exits non-zero, workflows
+          # keep their self-hosted defaults.
+          GH_TOKEN: ${{ secrets.ROUTER_TOKEN }}
+          ROUTER_CONFIG: ${{ secrets.ROUTER_CONFIG }}
+          APPLY: ${{ (inputs.apply || vars.ROUTER_APPLY == 'true') && '--apply' || '' }}
+        # --quiet: logs here are public; print lane numbers, not repo names.
+        run: python router.py --quiet $APPLY
+
+  # Scheduled workflows in public repos are auto-disabled after 60 days without repo activity.
+  keepalive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Monthly heartbeat commit
+        run: |
+          month=$(date -u +%Y-%m)
+          if [ "$(cat .heartbeat 2>/dev/null)" != "$month" ]; then
+            echo "$month" > .heartbeat
+            git config user.name "ci-router"
+            git config user.email "ci-router@users.noreply.github.com"
+            git add .heartbeat && git commit -m "heartbeat $month" && git push
+          fi

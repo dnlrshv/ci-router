@@ -1,0 +1,49 @@
+# CI capacity router config. All repos share one included-minutes pool.
+owner = "owner"
+
+[budget]
+# Included pool is 3,000 min/month (Pro). A $0 Actions budget already hard-blocks anything beyond it,
+# so these thresholds exist to stop routing BEFORE jobs start getting refused (refused = red X, not fallback).
+cap_minutes = 2700        # pace line target for the whole month
+hard_stop_minutes = 2300  # never route hosted once metered usage reaches this, whatever the pace
+burst_minutes = 300       # early-month headroom above the linear pace line
+macos_multiplier = 10     # conservative: weight macOS minutes 10x (we never route to macOS)
+priority_step = 0.1       # priority N lanes get (1 - 0.1*(N-1)) of the allowance
+
+[lane_defaults]
+hosted_labels = ["ubuntu-latest"]
+mode = "overflow"
+on_queued_jobs = 2      # go hosted when 0 runners idle AND >= 2 jobs wait ...
+on_wait_minutes = 10    # ... or the oldest has waited >= 10 min
+off_idle_runners = 2    # back to self-hosted once 2 lane runners are idle
+
+# Priority 1 = served first when the budget gets tight.
+
+[[lanes]]
+repo = "owner/repo-a"
+name = "a-ci"
+variable = "CI_OVERFLOW_RUNNER"
+self_hosted_labels = ["self-hosted", "macOS", "a"]
+mode = "prefer_hosted"   # hosted whenever the budget allows; self-hosted is the fallback
+priority = 1
+
+[[lanes]]
+repo = "owner/repo-b"
+name = "b-light"
+variable = "CI_OVERFLOW_LIGHT_RUNNER"
+self_hosted_labels = ["self-hosted", "macOS", "light"]
+priority = 2
+
+[[lanes]]
+repo = "owner/repo-c"
+name = "c-ci"
+variable = "CI_OVERFLOW_RUNNER"
+self_hosted_labels = ["self-hosted", "macOS"]
+priority = 3
+
+[[lanes]]
+repo = "owner/repo-d"
+name = "d-light"
+variable = "CI_OVERFLOW_LIGHT_RUNNER"
+self_hosted_labels = ["self-hosted", "d"]
+priority = 4
