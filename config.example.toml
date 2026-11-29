@@ -24,22 +24,22 @@ repo = "owner/repo-a"
 name = "a-ci"
 variable = "CI_OVERFLOW_RUNNER"
 self_hosted_labels = ["self-hosted", "macOS", "a"]
-mode = "prefer_hosted"   # hosted whenever the budget allows; self-hosted is the fallback
-priority = 1
+mode = "prefer_hosted"   # hosted whenever the budget allows (the workflow skips otherwise)
+priority = 3
 
 [[lanes]]
 repo = "owner/repo-b"
 name = "b-light"
 variable = "CI_OVERFLOW_LIGHT_RUNNER"
 self_hosted_labels = ["self-hosted", "macOS", "light"]
-priority = 2
+priority = 1
 
 [[lanes]]
 repo = "owner/repo-c"
 name = "c-ci"
 variable = "CI_OVERFLOW_RUNNER"
 self_hosted_labels = ["self-hosted", "macOS"]
-priority = 3
+priority = 2
 
 [[lanes]]
 repo = "owner/repo-d"
