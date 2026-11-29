@@ -48,7 +48,12 @@ jobs:
           ROUTER_CONFIG: ${{ secrets.ROUTER_CONFIG }}
           APPLY: ${{ (inputs.apply || vars.ROUTER_APPLY == 'true') && '--apply' || '' }}
         # --quiet: logs here are public; print lane numbers, not repo names.
-        run: python router.py --quiet $APPLY
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::ROUTER_TOKEN secret not set; routing skipped (repos keep self-hosted defaults)"
+            exit 0
+          fi
+          python router.py --quiet $APPLY
 
   # Scheduled workflows in public repos are auto-disabled after 60 days without repo activity.
   keepalive:
