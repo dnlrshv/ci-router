@@ -310,9 +310,18 @@ def labels_json(labels: tuple[str, ...]) -> str:
 # --------------------------------------------------------------------------- main
 
 
-def run(config: Config, gh: GitHub, apply: bool, now: dt.datetime, quiet: bool) -> int:
+def run(
+    config: Config,
+    gh: GitHub,
+    apply: bool,
+    now: dt.datetime,
+    quiet: bool,
+    billing: GitHub | None = None,
+) -> int:
     try:
-        usage: Usage | None = read_usage(gh, config.owner, now, config.budget.macos_multiplier)
+        usage: Usage | None = read_usage(
+            billing or gh, config.owner, now, config.budget.macos_multiplier
+        )
     except Exception as exc:  # noqa: BLE001 — any failure => fail-safe self-hosted
         print(f"::warning::billing read failed: {type(exc).__name__}: {exc}")
         usage = None
@@ -372,9 +381,12 @@ def main(argv: list[str] | None = None) -> int:
     if not token:
         print("GH_TOKEN is required", file=sys.stderr)
         return 2
+    # Billing usage of a personal account needs a user token (fine-grained PAT, Plan: read);
+    # repo operations can use a GitHub App installation token. Unset => GH_TOKEN for both.
+    billing_token = os.environ.get("GH_BILLING_TOKEN") or token
     config = load_config(args.config)
     now = dt.datetime.now(dt.timezone.utc)
-    return run(config, GitHub(token), args.apply, now, args.quiet)
+    return run(config, GitHub(token), args.apply, now, args.quiet, GitHub(billing_token))
 
 
 if __name__ == "__main__":

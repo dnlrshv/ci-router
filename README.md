@@ -27,7 +27,13 @@ runs-on: ${{ fromJSON(vars.CI_LIGHT_RUNNER || vars.CI_OVERFLOW_LIGHT_RUNNER || '
 ```
 
 ## Setup
-- Secret `ROUTER_TOKEN`: fine-grained PAT, resource owner = me, repositories = the routed repos,
-  permissions: Administration (read), Actions (read), Variables (read & write); account permission Plan (read).
+- Auth, either:
+  - **GitHub App** (e.g. reuse the merge bot): secrets `ROUTER_APP_ID` + `ROUTER_APP_PRIVATE_KEY`; the app's
+    installation must cover the routed repos with Administration (read), Actions (read), Variables (read & write).
+    Plus `ROUTER_BILLING_TOKEN`: fine-grained PAT with only the account permission Plan (read) — App installation
+    tokens cannot read a personal account's billing usage.
+  - **or one PAT** `ROUTER_TOKEN`: fine-grained, resource owner = me, the routed repos, Administration (read),
+    Actions (read), Variables (read & write) + account permission Plan (read).
+  - Billing unreadable ⇒ every lane stays self-hosted (fail-safe).
 - Variable `ROUTER_APPLY=true` to leave dry-run mode.
 - Secret `ROUTER_CONFIG`: the real TOML config (see `config.example.toml`); kept secret so private repo names stay out of this public repo. Local dry run: `GH_TOKEN=$(gh auth token) python3 router.py --config config.toml`.

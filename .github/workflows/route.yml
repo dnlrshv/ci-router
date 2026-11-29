@@ -39,18 +39,34 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      # Option A (preferred): reuse a GitHub App (e.g. the merge bot) for repo operations.
+      # Needs secrets ROUTER_APP_ID + ROUTER_APP_PRIVATE_KEY and an installation covering the
+      # routed repos with Actions (read), Administration (read), Variables (read & write).
+      - name: Mint GitHub App token
+        id: app
+        if: env.HAS_APP == 'true'
+        env:
+          HAS_APP: ${{ secrets.ROUTER_APP_ID != '' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.ROUTER_APP_ID }}
+          private-key: ${{ secrets.ROUTER_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
       - name: Route
         env:
-          # Fine-grained PAT: Plan (read) + on each routed repo Administration (read),
-          # Actions (read), Variables (read/write). Missing => router exits non-zero, workflows
-          # keep their self-hosted defaults.
-          GH_TOKEN: ${{ secrets.ROUTER_TOKEN }}
+          # Repo operations: the App token, else ROUTER_TOKEN (fine-grained PAT with the same
+          # repo permissions). Billing: ROUTER_BILLING_TOKEN (fine-grained PAT, account
+          # permission Plan: read only), else ROUTER_TOKEN. App installation tokens cannot read
+          # a personal account's billing, so with an App you still need the Plan-only token.
+          # Missing billing => fail-safe: every lane stays self-hosted.
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.ROUTER_TOKEN }}
+          GH_BILLING_TOKEN: ${{ secrets.ROUTER_BILLING_TOKEN || secrets.ROUTER_TOKEN }}
           ROUTER_CONFIG: ${{ secrets.ROUTER_CONFIG }}
           APPLY: ${{ (inputs.apply || vars.ROUTER_APPLY == 'true') && '--apply' || '' }}
         # --quiet: logs here are public; print lane numbers, not repo names.
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::ROUTER_TOKEN secret not set; routing skipped (repos keep self-hosted defaults)"
+            echo "::warning::no ROUTER_APP_* or ROUTER_TOKEN secret; routing skipped (repos keep self-hosted defaults)"
             exit 0
           fi
           python router.py --quiet $APPLY
