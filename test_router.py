@@ -4,7 +4,7 @@ import pathlib
 import pytest
 
 import router
-from router import FAST, HOSTED, SELF, Budget, Lane, Pressure, Usage, allowance, decide, decide_fast_pool
+from router import HOSTED, SELF, Budget, Lane, Pressure, Usage, allowance, decide, fast_slots, slots_value
 
 UTC = dt.timezone.utc
 BUDGET = Budget(cap_minutes=2700, hard_stop_minutes=2300, burst_minutes=300,
@@ -98,12 +98,14 @@ def test_env_config_wins(monkeypatch):
     assert router.load_config("does-not-exist.toml").budget.cap_minutes == 2600
 
 
-def test_fast_pool_routes_to_fast_only_when_free():
-    ln = lane(mode="fast_pool", fast_labels=("self-hosted", "fast"), fast_min_idle=2)
-    assert decide_fast_pool(ln, Pressure(3, 2, 0, 0))[0] == FAST
-    assert decide_fast_pool(ln, Pressure(3, 1, 0, 0))[0] == SELF
-    assert decide_fast_pool(ln, Pressure(3, 3, 1, 5))[0] == SELF
-    assert decide_fast_pool(ln, None)[0] == SELF
+def test_fast_pool_names_one_slot_per_idle_fast_runner():
+    ln = lane(mode="fast_pool", fast_labels=("self-hosted", "fast"), fast_min_idle=1, fast_max_slots=6)
+    assert fast_slots(ln, Pressure(3, 3, 0, 0))[0] == 3
+    assert fast_slots(ln, Pressure(3, 1, 0, 0))[0] == 1
+    assert fast_slots(ln, Pressure(3, 3, 1, 5))[0] == 0  # anything queued there => none
+    assert fast_slots(ln, Pressure(9, 9, 0, 0))[0] == 6  # capped
+    assert fast_slots(ln, None)[0] == 0
+    assert slots_value(3) == ",1,2,3," and slots_value(0) == "none"
 
 
 def test_fast_pool_requires_self_hosted_fast_labels(tmp_path, monkeypatch):

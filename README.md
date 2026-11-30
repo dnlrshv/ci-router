@@ -13,8 +13,10 @@ Every 10 min `router.py`:
    - `overflow` lanes go hosted when 0 runners are idle and ≥2 jobs wait (or one waited ≥10 min);
      they come back once ≥2 runners are idle.
    - `prefer_hosted` lanes go hosted whenever the budget allows.
-   - `fast_pool` lanes never use hosted minutes: they pick `fast_labels` (a faster self-hosted pool) while it has
-     `fast_min_idle` idle runners and nothing queued, otherwise the general self-hosted pool.
+   - `fast_pool` lanes never use hosted minutes and never write labels: they write which matrix slots may use the
+     fast pool (`,1,2,3,` = one per idle runner carrying all `fast_labels`, nothing queued there; `none` otherwise).
+     The workflow owns both label lists, e.g.
+     `contains(vars.CI_SHARD_FAST_SHARDS, format(',{0},', matrix.shard)) && fromJSON('[...fast...]') || fromJSON('[...general...]')`.
 4. Writes the lane's repo variable: `["ubuntu-latest"]` or the lane's self-hosted labels.
 
 Fail-safe everywhere: unreadable billing, unreadable lane, missing variable ⇒ self-hosted.

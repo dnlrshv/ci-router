@@ -60,8 +60,9 @@ class Lane:
     on_queued_jobs: int  # pressure if at least this many jobs wait for the lane ...
     on_wait_minutes: float  # ... or the oldest waiting job has waited this long
     off_idle_runners: int  # release back to self-hosted once this many lane runners are idle
-    fast_labels: tuple[str, ...] = ()  # fast_pool only: the preferred self-hosted pool
-    fast_min_idle: int = 2  # fast_pool only: idle fast runners needed to route there
+    fast_labels: tuple[str, ...] = ()  # fast_pool only: labels identifying the fast pool
+    fast_min_idle: int = 1  # fast_pool only: idle fast runners needed to route any slot
+    fast_max_slots: int = 6  # fast_pool only: highest slot number ever written
 
 
 @dataclasses.dataclass(frozen=True)
@@ -106,7 +107,8 @@ def load_config(path: str | None) -> Config:
                 on_wait_minutes=float(merged.get("on_wait_minutes", 10)),
                 off_idle_runners=int(merged.get("off_idle_runners", 2)),
                 fast_labels=tuple(merged.get("fast_labels", ())),
-                fast_min_idle=int(merged.get("fast_min_idle", 2)),
+                fast_min_idle=int(merged.get("fast_min_idle", 1)),
+                fast_max_slots=int(merged.get("fast_max_slots", 6)),
             )
         )
         lane = lanes[-1]
@@ -294,13 +296,23 @@ def decide(
     )
 
 
-def decide_fast_pool(lane: Lane, fast: Pressure | None) -> tuple[str, str]:
-    """fast_pool lanes never use hosted minutes: FAST (fast pool) or SELF (general pool)."""
+def fast_slots(lane: Lane, fast: Pressure | None) -> tuple[int, str]:
+    """fast_pool lanes never use hosted minutes: how many shards may take the fast pool.
+
+    The workflow owns both label lists; the variable only names slot numbers
+    (",1,2,3,"), one per idle fast runner, so no shard waits for a busy fast pool.
+    """
     if fast is None:
-        return SELF, "fast pool unreadable (fail-safe: general pool)"
-    if fast.queued_jobs == 0 and fast.idle_runners >= lane.fast_min_idle:
-        return FAST, f"fast pool free: {fast.idle_runners} idle, 0 queued"
-    return SELF, f"fast pool busy: {fast.idle_runners} idle, {fast.queued_jobs} queued"
+        return 0, "fast pool unreadable (fail-safe: general pool)"
+    if fast.queued_jobs or fast.idle_runners < lane.fast_min_idle:
+        return 0, f"fast pool busy: {fast.idle_runners} idle, {fast.queued_jobs} queued"
+    n = min(fast.idle_runners, lane.fast_max_slots)
+    return n, f"fast pool free: {fast.idle_runners} idle, 0 queued -> {n} slot(s)"
+
+
+def slots_value(n: int) -> str:
+    """',1,2,3,' for n=3; 'none' for 0 (repo variables cannot be empty)."""
+    return "," + ",".join(str(i) for i in range(1, n + 1)) + "," if n else "none"
 
 
 def labels_json(labels: tuple[str, ...]) -> str:
@@ -343,9 +355,9 @@ def run(
         try:
             current = read_variable(gh, lane.repo, lane.variable)
             if lane.mode == "fast_pool":
-                choice, reason = decide_fast_pool(
-                    lane, read_pressure(gh, lane, now, lane.fast_labels)
-                )
+                n, reason = fast_slots(lane, read_pressure(gh, lane, now, lane.fast_labels))
+                choice, fast_value = (FAST if n else SELF), slots_value(n)
+                self_value = slots_value(0)
             else:
                 pressure = None
                 if lane.mode == "overflow":
