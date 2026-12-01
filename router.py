@@ -66,10 +66,19 @@ class Lane:
 
 
 @dataclasses.dataclass(frozen=True)
+class Storage:
+    # Actions artifact storage is billed as GB-hours averaged over the month and shared by every
+    # private repo (Pro includes 2 GB). With a $0 budget, going over blocks artifact uploads.
+    included_gb: float = 2.0
+    warn_fraction: float = 0.75  # warn once the month is projected past this share of the pool
+
+
+@dataclasses.dataclass(frozen=True)
 class Config:
     owner: str
     budget: Budget
     lanes: tuple[Lane, ...]
+    storage: Storage = Storage()
 
 
 def load_config(path: str | None) -> Config:
@@ -118,7 +127,12 @@ def load_config(path: str | None) -> Config:
             not lane.fast_labels or lane.fast_labels[0] != "self-hosted"
         ):
             raise ValueError(f"lane {lane.name}: fast_pool needs self-hosted fast_labels")
-    return Config(owner=raw["owner"], budget=budget, lanes=tuple(lanes))
+    st = raw.get("storage", {})
+    storage = Storage(
+        included_gb=float(st.get("included_gb", Storage.included_gb)),
+        warn_fraction=float(st.get("warn_fraction", Storage.warn_fraction)),
+    )
+    return Config(owner=raw["owner"], budget=budget, lanes=tuple(lanes), storage=storage)
 
 
 # --------------------------------------------------------------------------- github io
@@ -151,6 +165,8 @@ class Usage:
     metered_minutes: float  # private-repo minutes, macOS weighted
     net_amount: float  # dollars billed beyond the included pool (>0 => already over)
     by_repo: dict[str, float]
+    storage_gbh: float = 0.0  # private-repo Actions storage this month, GB-hours
+    storage_by_repo: dict[str, float] = dataclasses.field(default_factory=dict)
 
 
 def read_usage(gh: GitHub, owner: str, now: dt.datetime, macos_multiplier: float) -> Usage:
@@ -158,12 +174,14 @@ def read_usage(gh: GitHub, owner: str, now: dt.datetime, macos_multiplier: float
     data = gh.get(f"/users/{owner}/settings/billing/usage", year=now.year, month=now.month)
     visibility: dict[str, bool] = {}
     by_repo: dict[str, float] = {}
+    storage: dict[str, float] = {}
     net = 0.0
     for item in data.get("usageItems", []):
         if item.get("product", "").lower() != "actions":
             continue
         net += float(item.get("netAmount") or 0)
-        if item.get("unitType", "").lower() != "minutes":
+        unit = item.get("unitType", "").lower()
+        if unit not in ("minutes", "gigabytehours"):
             continue
         repo = item.get("repositoryName") or ""
         if repo not in visibility:
@@ -174,10 +192,19 @@ def read_usage(gh: GitHub, owner: str, now: dt.datetime, macos_multiplier: float
         if not visibility[repo]:
             continue
         qty = float(item.get("quantity") or 0)
+        if unit == "gigabytehours":
+            storage[repo] = storage.get(repo, 0.0) + qty
+            continue
         if "macos" in item.get("sku", "").lower():
             qty *= macos_multiplier
         by_repo[repo] = by_repo.get(repo, 0.0) + qty
-    return Usage(metered_minutes=sum(by_repo.values()), net_amount=net, by_repo=by_repo)
+    return Usage(
+        metered_minutes=sum(by_repo.values()),
+        net_amount=net,
+        by_repo=by_repo,
+        storage_gbh=sum(storage.values()),
+        storage_by_repo=storage,
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -249,6 +276,20 @@ def month_fraction(now: dt.datetime) -> float:
     days = calendar.monthrange(now.year, now.month)[1]
     start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     return min(1.0, (now - start).total_seconds() / (days * 86400))
+
+
+def storage_check(storage: Storage, usage: Usage, now: dt.datetime) -> tuple[bool, str]:
+    """Project this month's storage GB-hours to month end against the included pool."""
+    days = calendar.monthrange(now.year, now.month)[1]
+    pool = storage.included_gb * days * 24
+    # Billing lags; before a day of data the projection is noise, so do not extrapolate yet.
+    fraction = max(month_fraction(now), 1 / days)
+    projected = usage.storage_gbh / fraction
+    warn = projected >= storage.warn_fraction * pool
+    return warn, (
+        f"storage: {usage.storage_gbh:.0f} GBh so far, projected {projected:.0f} of {pool:.0f} GBh "
+        f"({storage.included_gb:g} GB included; warn at {storage.warn_fraction:.0%})"
+    )
 
 
 def allowance(budget: Budget, now: dt.datetime, priority: int) -> float:
@@ -346,6 +387,12 @@ def run(
         if not quiet:
             for repo, mins in sorted(usage.by_repo.items()):
                 print(f"  {repo}: {mins:.0f}")
+        # Report-only: storage never changes routing, it only warns before uploads get blocked.
+        warn, line = storage_check(config.storage, usage, now)
+        print(f"::warning::{line} -- shorten artifact retention" if warn else line)
+        if warn and not quiet:
+            for repo, gbh in sorted(usage.storage_by_repo.items(), key=lambda kv: -kv[1]):
+                print(f"  {repo}: {gbh:.0f} GBh")
     errors = 0
     for i, lane in enumerate(config.lanes):
         label = lane.name if not quiet else f"lane{i + 1}"

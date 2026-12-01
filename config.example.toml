@@ -58,3 +58,9 @@ fast_labels = ["self-hosted", "macOS", "heavy", "heavy-fast"]
 mode = "fast_pool"
 fast_min_idle = 1
 fast_max_slots = 6
+
+# Optional. Report-only: warns (never re-routes) when this month's Actions artifact storage is
+# projected past warn_fraction of the included pool (Pro: 2 GB averaged over the month).
+# [storage]
+# included_gb = 2.0
+# warn_fraction = 0.75

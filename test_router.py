@@ -119,3 +119,44 @@ def test_fast_pool_requires_self_hosted_fast_labels(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError):
         router.load_config(str(cfg))
+
+
+def test_storage_projection_warns_before_the_included_pool_runs_out():
+    st = router.Storage(included_gb=2.0, warn_fraction=0.75)
+    # November: 30 days -> 1440 GBh pool; at mid-month 600 GBh projects to 1200 (>= 1080) => warn.
+    warn, line = router.storage_check(st, router.Usage(0, 0, {}, storage_gbh=600), MID)
+    assert warn and "projected 1200 of 1440" in line
+    assert not router.storage_check(st, router.Usage(0, 0, {}, storage_gbh=400), MID)[0]
+
+
+def test_storage_does_not_extrapolate_wildly_on_day_one():
+    st = router.Storage()
+    early = dt.datetime(2026, 11, 1, 1, tzinfo=UTC)
+    assert not router.storage_check(st, router.Usage(0, 0, {}, storage_gbh=20), early)[0]
+
+
+def test_read_usage_splits_minutes_and_storage():
+    class GH:
+        def get(self, path, **params):
+            if path.startswith("/repos/"):
+                return {"private": not path.endswith("/pub")}
+            return {"usageItems": [
+                {"product": "actions", "unitType": "Minutes", "sku": "actions_linux",
+                 "quantity": 100, "repositoryName": "priv"},
+                {"product": "actions", "unitType": "GigabyteHours", "sku": "actions_storage",
+                 "quantity": 30, "repositoryName": "priv"},
+                {"product": "actions", "unitType": "GigabyteHours", "sku": "actions_storage",
+                 "quantity": 99, "repositoryName": "pub"},
+            ]}
+
+    got = router.read_usage(GH(), "o", MID, 10)
+    assert got.metered_minutes == 100 and got.storage_gbh == 30
+    assert got.storage_by_repo == {"priv": 30}
+
+
+def test_storage_section_is_optional_and_overridable(monkeypatch):
+    text = pathlib.Path(router.__file__).with_name("config.example.toml").read_text()
+    monkeypatch.setenv("ROUTER_CONFIG", text)
+    assert router.load_config(None).storage == router.Storage()
+    monkeypatch.setenv("ROUTER_CONFIG", text + "\n[storage]\nincluded_gb = 50\n")
+    assert router.load_config(None).storage.included_gb == 50
