@@ -263,10 +263,21 @@ def read_variable(gh: GitHub, repo: str, name: str) -> str | None:
 
 
 def write_variable(gh: GitHub, repo: str, name: str, value: str, exists: bool) -> None:
-    if exists:
-        gh.request("PATCH", f"/repos/{repo}/actions/variables/{name}", {"name": name, "value": value})
-    else:
-        gh.request("POST", f"/repos/{repo}/actions/variables", {"name": name, "value": value})
+    """Update or create, correcting a wrong guess either way.
+
+    A stale or unknown `exists` must never leave the old value in place: that is how a failed
+    lane read could keep a hosted value alive (create -> 409 "already exists").
+    """
+    update = ("PATCH", f"/repos/{repo}/actions/variables/{name}", {"name": name, "value": value})
+    create = ("POST", f"/repos/{repo}/actions/variables", {"name": name, "value": value})
+    first, fallback, retry_on = (update, create, 404) if exists else (create, update, (409, 422))
+    try:
+        gh.request(*first)
+    except urllib.error.HTTPError as exc:
+        codes = retry_on if isinstance(retry_on, tuple) else (retry_on,)
+        if exc.code not in codes:
+            raise
+        gh.request(*fallback)
 
 
 # --------------------------------------------------------------------------- pure decisions
@@ -399,8 +410,11 @@ def run(
         hosted_value = labels_json(lane.hosted_labels)
         self_value = labels_json(lane.self_hosted_labels)
         fast_value = labels_json(lane.fast_labels)
+        current: str | None = None
+        current_known = False
         try:
             current = read_variable(gh, lane.repo, lane.variable)
+            current_known = True
             if lane.mode == "fast_pool":
                 n, reason = fast_slots(lane, read_pressure(gh, lane, now, lane.fast_labels))
                 choice, fast_value = (FAST if n else SELF), slots_value(n)
@@ -415,14 +429,17 @@ def run(
         except Exception as exc:  # noqa: BLE001
             errors += 1
             print(f"::warning::{label}: read failed ({type(exc).__name__}); forcing self-hosted")
-            current, choice, reason = None, SELF, "lane read failed (fail-safe)"
+            # Keep a value that WAS read: forcing self-hosted must update it, not try to create it.
+            choice, reason = SELF, "lane read failed (fail-safe)"
         target = {HOSTED: hosted_value, FAST: fast_value}.get(choice, self_value)
         changed = current != target
         verb = ("SET" if apply else "WOULD SET") if changed else "keep"
         print(f"{label}: {choice:<11} {verb:<9} | {reason}")
         if apply and changed:
             try:
-                write_variable(gh, lane.repo, lane.variable, target, exists=current is not None)
+                # Unknown state => assume it exists; write_variable falls back to create on 404.
+                exists = current is not None or not current_known
+                write_variable(gh, lane.repo, lane.variable, target, exists=exists)
             except Exception as exc:  # noqa: BLE001
                 errors += 1
                 print(f"::error::{label}: variable write failed ({type(exc).__name__})")

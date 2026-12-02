@@ -160,3 +160,51 @@ def test_storage_section_is_optional_and_overridable(monkeypatch):
     assert router.load_config(None).storage == router.Storage()
     monkeypatch.setenv("ROUTER_CONFIG", text + "\n[storage]\nincluded_gb = 50\n")
     assert router.load_config(None).storage.included_gb == 50
+
+
+class _Err(router.urllib.error.HTTPError):
+    def __init__(self, code):
+        super().__init__("u", code, "x", {}, None)
+
+
+def test_pressure_failure_after_reading_hosted_value_updates_it_back():
+    """#4368 review: a hosted value must not survive a failed lane read."""
+    calls = []
+    cfg_lane = lane(variable="V", self_hosted_labels=("self-hosted", "x"))
+
+    class GH:
+        def get(self, path, **params):
+            if path.endswith("/actions/variables/V"):
+                return {"value": router.labels_json(("ubuntu-latest",))}
+            raise TimeoutError("pressure read timed out")
+
+        def request(self, method, path, body=None):
+            calls.append((method, path, body["value"]))
+
+    cfg = router.Config(owner="o", budget=BUDGET, lanes=(cfg_lane,))
+    rc = router.run(cfg, GH(), apply=True, now=MID, quiet=True,
+                    billing=type("B", (), {"get": lambda self, p, **k: {"usageItems": []}})())
+    assert rc == 1  # the read failure is reported
+    assert calls == [("PATCH", "/repos/o/r/actions/variables/V", router.labels_json(cfg_lane.self_hosted_labels))]
+
+
+def test_write_variable_corrects_a_wrong_exists_guess():
+    seen = []
+
+    class GH:
+        def __init__(self, fail):
+            self.fail = fail
+
+        def request(self, method, path, body=None):
+            seen.append(method)
+            if method in self.fail:
+                raise _Err(self.fail[method])
+
+    router.write_variable(GH({"POST": 409}), "o/r", "V", "x", exists=False)
+    assert seen == ["POST", "PATCH"]
+    seen.clear()
+    router.write_variable(GH({"PATCH": 404}), "o/r", "V", "x", exists=True)
+    assert seen == ["PATCH", "POST"]
+    seen.clear()
+    with pytest.raises(router.urllib.error.HTTPError):
+        router.write_variable(GH({"PATCH": 500}), "o/r", "V", "x", exists=True)
