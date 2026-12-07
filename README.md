@@ -19,6 +19,10 @@ Every 10 min `router.py`:
      `contains(vars.CI_SHARD_FAST_SHARDS, format(',{0},', matrix.shard)) && fromJSON('[...fast...]') || fromJSON('[...general...]')`.
 4. Writes the lane's repo variable: `["ubuntu-latest"]` or the lane's self-hosted labels.
 
+To turn hosted overflow off entirely, set `hard_stop_minutes = 0` in the config: every lane's allowance becomes 0,
+so `overflow` and `prefer_hosted` lanes stay (or return) on self-hosted. `fast_pool` lanes are unaffected, as they
+never use hosted minutes. Raise the value again to re-enable overflow.
+
 Fail-safe everywhere: unreadable billing, unreadable lane, missing variable ⇒ self-hosted.
 The account's $0 Actions budget remains the hard backstop; the router stops well before it.
 
