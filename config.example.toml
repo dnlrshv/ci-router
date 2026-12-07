@@ -5,7 +5,7 @@ owner = "owner"
 # Included pool is 3,000 min/month (Pro). A $0 Actions budget already hard-blocks anything beyond it,
 # so these thresholds exist to stop routing BEFORE jobs start getting refused (refused = red X, not fallback).
 cap_minutes = 2700        # pace line target for the whole month
-hard_stop_minutes = 2300  # never route hosted once metered usage reaches this, whatever the pace
+hard_stop_minutes = 2300  # never route hosted once metered usage reaches this, whatever the pace; 0 disables hosted overflow entirely
 burst_minutes = 300       # early-month headroom above the linear pace line
 macos_multiplier = 10     # conservative: weight macOS minutes 10x (we never route to macOS)
 priority_step = 0.1       # priority N lanes get (1 - 0.1*(N-1)) of the allowance

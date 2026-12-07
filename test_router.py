@@ -57,6 +57,15 @@ def test_hard_stop_wins_at_month_end():
     assert decide(lane(), usage(2300), JAM, True, BUDGET, end)[0] == SELF
 
 
+def test_zero_hard_stop_disables_hosted_for_every_mode():
+    off = Budget(cap_minutes=2700, hard_stop_minutes=0, burst_minutes=300,
+                 macos_multiplier=10, priority_step=0.1)
+    assert allowance(off, MID, 1) == 0
+    for mode in ("overflow", "prefer_hosted"):
+        for held in (False, True):
+            assert decide(lane(mode=mode), usage(0), JAM, held, off, MID)[0] == SELF
+
+
 def test_any_net_billing_forces_self_hosted():
     assert decide(lane(), usage(10, net=0.01), JAM, False, BUDGET, MID)[0] == SELF
 
